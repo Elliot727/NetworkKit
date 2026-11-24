@@ -88,6 +88,34 @@ Endpoint headers therefore override service defaults.
 
 **JSON bodies** can be created with `try .json(value)`, which encodes an `Encodable` value. `.json(Data)` is for JSON bytes you already have.
 
+**Form bodies.** `formURLEncoded` encodes `URLQueryItem`s as `application/x-www-form-urlencoded`: UTF-8, spaces as `+`, order and repeated names preserved. A `nil` value is an empty string. A `[String: String]` overload does not specify field order. `multipart` builds `multipart/form-data` from `MultipartPart`s. `MultipartPart(name:value:)` is a UTF-8 text field. Set `filename` and `contentType` for a file. A `nil` boundary is generated. An explicit boundary must be an RFC 2046 token (1–70 characters) and must not occur in the parts. A non-ASCII filename also sends `filename*`. Building a multipart body throws `HTTPBodyError` for a control character in a part header, or for an invalid or colliding boundary.
+
+```swift
+let login = Endpoint<Session>(
+    path: "login",
+    method: .post,
+    body: .formURLEncoded([
+        URLQueryItem(name: "username", value: "ada"),
+        URLQueryItem(name: "password", value: "secret"),
+    ])
+)
+
+let photo = Data()
+let upload = try Endpoint<User>(
+    path: "uploads",
+    method: .post,
+    body: .multipart([
+        MultipartPart(name: "title", value: "Ada"),
+        MultipartPart(
+            name: "file",
+            data: photo,
+            filename: "ada.jpg",
+            contentType: "image/jpeg"
+        ),
+    ])
+)
+```
+
 **Timeouts.** Set `timeoutInterval` on an `Endpoint` (seconds) to copy it onto the `URLRequest`. `nil` leaves `URLRequest`'s default of 60 seconds. Put other session settings, such as `timeoutIntervalForResource`, on a custom `URLSession` passed to `URLSessionTransport`.
 
 **Empty bodies.** `Endpoint<Void>` accepts an empty `2xx` body, such as `204`, and skips decoding. A model response type always decodes, so that same empty body throws `DecodingError`.

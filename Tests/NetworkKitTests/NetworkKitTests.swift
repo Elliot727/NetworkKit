@@ -299,6 +299,162 @@ private func makeService(
     #expect(body.data == Data(#"{"id":1}"#.utf8))
 }
 
+@Test func formURLEncodedPreservesOrderAndEncodesReservedCharacters() {
+    let body = HTTPBody.formURLEncoded([
+        URLQueryItem(name: "q", value: "a b"),
+        URLQueryItem(name: "a", value: "b&c=d+e%f"),
+        URLQueryItem(name: "n", value: "café"),
+        URLQueryItem(name: "t", value: "~"),
+        URLQueryItem(name: "empty", value: nil),
+        URLQueryItem(name: "a", value: "2"),
+        URLQueryItem(name: "a b", value: "*._-"),
+        URLQueryItem(name: "line", value: "\r\n"),
+    ])
+
+    #expect(body.contentType == "application/x-www-form-urlencoded")
+    #expect(
+        body.data == Data(
+            "q=a+b&a=b%26c%3Dd%2Be%25f&n=caf%C3%A9&t=%7E&empty=&a=2&a+b=*._-&line=%0D%0A"
+                .utf8
+        )
+    )
+}
+
+@Test func formURLEncodedDictionaryEncodesOneField() {
+    let body = HTTPBody.formURLEncoded(["q": "a b"])
+    #expect(body.contentType == "application/x-www-form-urlencoded")
+    #expect(body.data == Data("q=a+b".utf8))
+}
+
+@Test func formURLEncodedEmptyItemsAreEmptyBytes() {
+    let body = HTTPBody.formURLEncoded([URLQueryItem]())
+    #expect(body.data == Data())
+    #expect(body.contentType == "application/x-www-form-urlencoded")
+}
+
+@Test func multipartEncodesTextAndFileParts() throws {
+    let body = try HTTPBody.multipart(
+        [
+            MultipartPart(name: "title", value: "Ada"),
+            MultipartPart(
+                name: "a\"b\\c",
+                data: Data([0x00, 0xFF]),
+                filename: "café.txt",
+                contentType: "application/octet-stream"
+            ),
+        ],
+        boundary: "Boundary"
+    )
+
+    var expected = Data(
+        [
+            "--Boundary",
+            "Content-Disposition: form-data; name=\"title\"",
+            "",
+            "Ada",
+            "--Boundary",
+            "Content-Disposition: form-data; name=\"a\\\"b\\\\c\"; filename=\"café.txt\"; filename*=UTF-8''caf%C3%A9.txt",
+            "Content-Type: application/octet-stream",
+            "",
+            "",
+        ].joined(separator: "\r\n").utf8
+    )
+    expected.append(contentsOf: [0x00, 0xFF])
+    expected.append(Data("\r\n--Boundary--\r\n".utf8))
+
+    #expect(body.contentType == "multipart/form-data; boundary=Boundary")
+    #expect(body.data == expected)
+}
+
+@Test func emptyMultipartIsClosingDelimiter() throws {
+    let body = try HTTPBody.multipart([], boundary: "B")
+    #expect(body.data == Data("--B--\r\n".utf8))
+    #expect(body.contentType == "multipart/form-data; boundary=B")
+}
+
+@Test func generatedMultipartBoundaryMatchesContentType() throws {
+    let body = try HTTPBody.multipart([
+        MultipartPart(name: "title", value: "Ada"),
+    ])
+    let contentType = try #require(body.contentType)
+    let prefix = "multipart/form-data; boundary="
+    #expect(contentType.hasPrefix(prefix))
+    let boundary = String(contentType.dropFirst(prefix.count))
+    let opening = Data("--\(boundary)\r\n".utf8)
+    let closing = Data("--\(boundary)--\r\n".utf8)
+    #expect(body.data.starts(with: opening))
+    #expect(body.data.suffix(closing.count) == closing)
+    #expect(!boundary.contains(" "))
+}
+
+@Test func multipartRejectsControlCharactersInHeaders() {
+    #expect(throws: HTTPBodyError.invalidMultipartHeader) {
+        try HTTPBody.multipart([
+            MultipartPart(name: "a\nb", value: "c"),
+        ])
+    }
+}
+
+@Test func multipartRejectsInvalidBoundary() {
+    #expect(throws: HTTPBodyError.invalidBoundary) {
+        try HTTPBody.multipart([], boundary: "bad boundary")
+    }
+    #expect(throws: HTTPBodyError.invalidBoundary) {
+        try HTTPBody.multipart([], boundary: "")
+    }
+    #expect(throws: HTTPBodyError.invalidBoundary) {
+        try HTTPBody.multipart([], boundary: String(repeating: "a", count: 71))
+    }
+}
+
+@Test func multipartRejectsBoundaryThatOccursInAPart() {
+    #expect(throws: HTTPBodyError.boundaryCollision) {
+        try HTTPBody.multipart(
+            [MultipartPart(name: "a", value: "xxBoundaryxx")],
+            boundary: "Boundary"
+        )
+    }
+}
+
+@Test func formBodySetsContentTypeAndBytes() async throws {
+    let capture = RequestCapture()
+    let service = makeService(transport: StubTransport(capture: capture))
+    let body = HTTPBody.formURLEncoded([
+        URLQueryItem(name: "username", value: "ada"),
+    ])
+
+    try await service.request(
+        Endpoint<Void>(path: "login", method: .post, body: body)
+    )
+
+    let request = await capture.request
+    #expect(request?.httpBody == Data("username=ada".utf8))
+    #expect(
+        request?.value(forHTTPHeaderField: "Content-Type")
+            == "application/x-www-form-urlencoded"
+    )
+}
+
+@Test func multipartBodySetsContentTypeAndBytes() async throws {
+    let capture = RequestCapture()
+    let service = makeService(transport: StubTransport(capture: capture))
+    let body = try HTTPBody.multipart(
+        [MultipartPart(name: "title", value: "Ada")],
+        boundary: "Boundary"
+    )
+
+    try await service.request(
+        Endpoint<Void>(path: "uploads", method: .post, body: body)
+    )
+
+    let request = await capture.request
+    #expect(request?.httpBody == body.data)
+    #expect(
+        request?.value(forHTTPHeaderField: "Content-Type")
+            == "multipart/form-data; boundary=Boundary"
+    )
+}
+
 @Test func jsonBodySetsContentTypeWhenMissing() async throws {
     let capture = RequestCapture()
     let payload = Data(#"{"id":1}"#.utf8)
